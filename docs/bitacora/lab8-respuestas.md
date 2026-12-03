@@ -11,31 +11,101 @@ CÓMO SE RELLENA
 
 ## Parte B · C01 · La sesión bloqueadora
 1. En el árbol de `t8 bloqueos`, ¿quién bloqueaba, en qué estado (STATUS) y cuántos segundos llevaba así? ¿Cuántas sesiones esperaban y qué evento?
+
+La que bloqueaba era la sesión 224 (la pantalla de Ana, usuario U8). Estaba INACTIVE, o sea, no hacía nada, y llevaba 18 segundos así con el UPDATE sin confirmar. Detrás había 3 sesiones esperando (las tres transferencias, SID 21, 58 y 176), las tres con el evento `enq: TX - row lock contention`. En V$LOCK se ve que la 224 tenía el TX en X(6) con BLOCK = 1 y las otras lo pedían en X(6).
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163058Z_C01_diagnosticar.txt`
+
 2. ¿Por qué no se arregla subiendo el aislamiento ni reiniciando la base? ¿Qué hace MAX_IDLE_BLOCKER_TIME y qué valor pusiste?
+
+Porque el problema no es de la base, es que una persona dejó una transacción abierta y se fue. Cambiar el aislamiento no quita el bloqueo de la fila, y reiniciar la base es matar a todo el mundo para solucionar a uno solo. Lo correcto es matar solo a la sesión abandonada (con su SID y SERIAL#), y eso deshace su -10. MAX_IDLE_BLOCKER_TIME hace eso solo: si una sesión que bloquea a otras lleva más de X minutos sin hacer nada, Oracle la corta. Yo lo puse a 5 minutos.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163103Z_C01_solucionar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163105Z_C01_validar.txt` (saldo 1015)
+
 
 ## Parte B · C02 · El interbloqueo (ORA-00060)
 1. Copia las dos filas del grafo (*deadlock graph*) y explica qué tenía y qué pedía cada sesión.
+
+```
+TX-00010015-0000030A-CE1992F3-00000000   31  177  X   32274   86   58      X  1410
+TX-000A001A-000005AC-CE1992F3-00000000   86   58  X    1410   31  177      X 32274
+```
+La sesión 177 tenía bloqueada una fila (la primera TX) y esperaba la de la 58. La sesión 58 tenía la otra fila y esperaba la de la 177. Cada una tenía justo lo que la otra necesitaba, así que ninguna podía avanzar. Es la transferencia 201->202 contra la 202->201.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163119Z_C02_diagnosticar.txt`
+
 2. ¿Qué deshizo Oracle exactamente (la sentencia o la transacción)? ¿Por qué el orden fijo de bloqueo lo evita?
+
+Oracle solo deshizo la sentencia que estaba esperando en la víctima (L1, 201->202), no toda la transacción. Después fue el manejador del procedimiento el que hizo ROLLBACK de todo. Quedaron 1020 / 980, que suman 2000, así que no se perdió dinero pero sí faltó una transferencia. Si todos bloquean las cuentas en el mismo orden (de menor a mayor id), nunca puede pasar que uno tenga la A y quiera la B mientras el otro tiene la B y quiere la A: el segundo simplemente espera un poco. Tras el cambio quedaron 1010 / 990 y ningún ORA-00060.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163116Z_C02_entender.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163128Z_C02_validar.txt`
+
 
 ## Parte B · C03 · La clave ajena sin índice
 1. ¿Qué evento y qué petición (REQUEST) tenía el DELETE en 26ai, y sobre qué tabla apuntaba ROW_WAIT_OBJ#?
+
+El DELETE (sesión 63, acción bajas) estaba en `enq: TX - row lock contention` y pedía el TX de la cafetería en modo S(4). Su ROW_WAIT_OBJ# apuntaba a MOVIMIENTO, que es la tabla hija, aunque el DELETE no toca ninguna fila de ahí. La cafetería (sesión 177) tenía MOVIMIENTO en RX(3) por su INSERT sin confirmar. La FK_MOV_CUENTA no tenía índice.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163144Z_C03_diagnosticar.txt`
+
 2. Tiempo del DELETE antes y después del índice. ¿Por qué creaste el índice ONLINE?
+
+Antes del índice el DELETE no terminaba: llevaba 5 segundos esperando y seguiría hasta que la cafetería confirmara (la cuenta 10003 tenía 0 movimientos). Después del índice tardó 0,00 s con el INSERT todavía abierto. El índice tardó 0,86 s en crearse. Lo hice ONLINE para no parar al resto mientras se crea: con ONLINE la gente puede seguir metiendo movimientos, y si no lo pones la tabla queda bloqueada durante la creación.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163141Z_C03_entender.txt`, `docs/bitacora/lab8/evidencia/casos/20261203T163149Z_C03_solucionar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163158Z_C03_validar.txt`
+
 
 ## Parte B · C04 · La actualización perdida
 1. Saldo esperado y saldo obtenido. Dibuja (en texto) la secuencia de lecturas y escrituras que pierde el ingreso.
+
+Esperado 1300, obtenido 1100. Pasó esto:
+```
+I1 lee 1000 | I2 lee 1000 | I3 lee 1000     (nadie bloquea al leer)
+... 1 s de antifraude en las tres ...
+I1 escribe 1000+100 = 1100 y confirma
+I2 escribe 1000+100 = 1100 y confirma   (pisa lo de I1)
+I3 escribe 1000+100 = 1100 y confirma   (pisa lo de I2)
+```
+Las tres leyeron el mismo saldo viejo, así que dos ingresos se perdieron sin dar ningún error.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163211Z_C04_entender.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163213Z_C04_diagnosticar.txt` (ORA_ROWSCN 7591078)
+
 2. Compara SELECT ... FOR UPDATE, UPDATE atómico y control optimista con versión: qué ganas y qué pierdes con cada uno.
+
+- FOR UPDATE: bloquea la fila al leerla y los demás esperan. Ganas que siempre cuadra y puedes decidir con el valor leído, pero pierdes tiempo, porque los tres ingresos tardaron unos 3 s al ir en fila.
+- UPDATE atómico (`saldo = saldo + 100`): es lo más simple y rápido, pero solo vale si no necesitas mirar el saldo antes para decidir algo.
+- Optimista con versión: no bloqueas a nadie mientras piensas, pero si alguien cambió la fila antes que tú, tu UPDATE no hace nada y la aplicación tiene que reintentar.
+Con FOR UPDATE quedó en 1300 y 0 errores. Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163220Z_C04_validar.txt`
+
 
 ## Parte B · C09 · ORA-00054 y la cola de pagos
 1. ¿Qué sesión, MODULE/ACTION y modo (LOCKED_MODE) tenía la tabla cuando falló el ALTER TABLE? ¿Cuánto valía DDL_LOCK_TIMEOUT?
+
+La tabla PAGO_PENDIENTE la tenía la sesión 63, con MODULE L8-C09 y ACTION cobros, en modo RX(3). Estaba INACTIVE desde hacía 7 s con dos pagos reservados. DDL_LOCK_TIMEOUT valía 0, así que el ALTER TABLE no esperaba nada y fallaba al momento con ORA-00054.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163232Z_C09_diagnosticar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163230Z_C09_entender.txt`
+
 2. ¿Qué filas cogió el segundo cobrador con SKIP LOCKED y cuántos segundos esperó el ALTER TABLE con DDL_LOCK_TIMEOUT = 60? ¿Qué diferencia hay entre NOWAIT, WAIT n y SKIP LOCKED?
+
+Con SKIP LOCKED el segundo cobrador cogió los pagos 3, 4, 5 y 6 y se saltó el 1 y el 2, que ya estaban cogidos. El ALTER TABLE con DDL_LOCK_TIMEOUT = 60 esperó 5,16 s, justo hasta que acabó el cobro, y luego cambió la columna. La diferencia es esta: NOWAIT falla al momento si la fila está ocupada, WAIT n espera como mucho n segundos y luego falla, y SKIP LOCKED no espera ni falla, simplemente se salta las filas ocupadas y coge las libres.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163241Z_C09_solucionar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163243Z_C09_validar.txt`
+
 
 ## Parte B · C13 · SAVEPOINT y LOCK TABLE
 1. Saldos de 501, 502 y 503 antes y después del arreglo. ¿Qué deshace ROLLBACK TO SAVEPOINT, qué deja y por qué la transacción sigue abierta?
+
+Antes del arreglo quedaban 1000 / 1000 / 0, porque la comisión falló (ORA-02290) y el ROLLBACK se llevó también el pago. Después del arreglo quedan 900 / 1100 / 0 y una comisión pendiente (id_pago 7). ROLLBACK TO SAVEPOINT solo deshace lo que se hizo después del savepoint, que aquí es la comisión, y deja hecho el pago de antes. La transacción sigue abierta porque ROLLBACK TO no es un final: falta el COMMIT, que es el que confirma el pago.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163005Z_C13_entender.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163028Z_C13_validar.txt`
+
 2. ¿Por qué S2, que ya esperaba la fila 502, siguió esperando tras el ROLLBACK TO, y S3 sí la obtuvo? ¿Qué modo TM tenía la tabla y por qué SHARE NOWAIT dio ORA-00054 y ROW SHARE no?
+
+S2 ya estaba en la cola esperando a la transacción de S1, no a la fila en sí. Por eso, aunque el ROLLBACK TO soltó la fila 502, S2 siguió esperando (en mi prueba la sesión 224 seguía bloqueada por la 21) hasta que S1 terminó del todo. S3 llegó nueva, encontró la fila libre y la cogió al momento con NOWAIT. La tabla estaba en RX(3) por el UPDATE. SHARE (4) no es compatible con RX y por eso dio ORA-00054, mientras que ROW SHARE (2) sí convive con RX y entró sin problema.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163022Z_C13_diagnosticar.txt`
+
 
 ## Parte B · C14 · Lectura consistente del cuadre
 1. DIFERENCIA con READ COMMITTED, con SERIALIZABLE y con READ ONLY. ¿Por qué cambia, si cada consulta es consistente por sí sola?
+
+Con READ COMMITTED salió DIFERENCIA=500, con SERIALIZABLE salió 0 y con READ ONLY también 0. Cambia porque en READ COMMITTED cada SELECT hace su propia foto en el momento en que empieza: la primera suma se hizo antes del ingreso de 500 y la segunda después. Cada una está bien por separado, pero son de momentos distintos. Con SERIALIZABLE o READ ONLY las dos sumas usan la foto del principio de la transacción.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163251Z_C14_entender.txt`, `docs/bitacora/lab8/evidencia/casos/20261203T163257Z_C14_diagnosticar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T163303Z_C14_validar.txt`
+
 2. ¿Qué error dio el UPDATE dentro de READ ONLY? ¿Qué precio tiene alargar una transacción de solo lectura (piensa en el undo y en ORA-01555)?
+
+Dio ORA-01456 (no se puede hacer insert, delete ni update en una transacción READ ONLY). El precio es que, para enseñarte la foto antigua, Oracle tiene que tirar del undo. Cuanto más dure la transacción, más undo viejo necesita, y si ese undo ya se ha reutilizado el informe falla con ORA-01555. Por eso conviene que un informe READ ONLY sea lo más corto posible y acabe con COMMIT.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163257Z_C14_diagnosticar.txt`
+
 
 ## Parte C · C05 · ORA-01555
 1. Tamaño del undo, AUTOEXTENSIBLE, UNDO_RETENTION y a qué segundo falló el informe. ¿Qué dicen MAXQUERYLEN y SSOLDERRCNT de V$UNDOSTAT?
