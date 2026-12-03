@@ -1,0 +1,5 @@
+== EVIDENCIA alumno=E058 hora=2026-12-03T16:46:09Z origen=t8/INC-806_romper
+== EVIDENCIA contenedor=f8a7dafbbfe8 dbid=1509902213 arranque=2026-12-03T16:43:06 scn=8599635
+== INC-806 · romper · alumno E058 · semilla 58
+Tres ingresos de 100 sobre 1000 en la cuenta 458: saldo 1100 (debe ser 1300)
+Roto: el procedimiento U8.INGRESAR está en producción y la cuenta 458 no cuadra.

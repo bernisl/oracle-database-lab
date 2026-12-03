@@ -1,0 +1,6 @@
+== EVIDENCIA alumno=E058 hora=2026-12-03T16:46:14Z origen=t8/INC-806_verificar
+== EVIDENCIA contenedor=f8a7dafbbfe8 dbid=1509902213 arranque=2026-12-03T16:43:06 scn=8599669
+== INC-806 · verificar · alumno E058 · semilla 58
+OK    Incidente INC-806 roto para E058 (semilla 58) el 2026-12-03 16:46 · cuenta 458
+   Tres ingresos de 100 sobre 1000 en la cuenta 458: saldo 1100 (debe ser 1300)
+FALLO saldo de la cuenta 458 tras tres ingresos simultáneos de 100: hay '1100', se esperaba '1300'
