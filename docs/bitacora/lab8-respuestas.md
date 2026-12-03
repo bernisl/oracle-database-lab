@@ -162,21 +162,21 @@ Con TEMP_UNDO_ENABLED = FALSE, meter 20000 filas en la tabla temporal generó 12
 Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164329Z_C15_diagnosticar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164333Z_C15_validar.txt`
 
 
-## Parte D · Incidente 1 · INC-8NN
-- **Síntoma (con números):**
-- **Pasos del PB-8 seguidos (herramientas y vistas):**
-- **Causa raíz:**
-- **Arreglo aplicado (órdenes exactas) y por qué ese:**
-- **Verificación (archivo de evidencia con todo OK):**
-- **Prevención (qué evitaría que se repita) y qué precio aceptas:**
+## Parte D · Incidente 1 · INC-806
+- **Síntoma (con números):** A la cuenta 458 le llegaron tres ingresos de 100 € a la vez, partiendo de 1000. Tenía que acabar en 1300 y se quedó en 1100. No salió ningún error ni nadie se quedó esperando. Evidencia: `docs/bitacora/lab8/evidencia/incidentes/20261203T164609Z_INC-806_romper.txt` y el primer verificar en FALLO, `docs/bitacora/lab8/evidencia/incidentes/20261203T164613Z_INC-806_verificar.txt`.
+- **Pasos del PB-8 seguidos (herramientas y vistas):** En el paso 0 lo clasifiqué como "resultado incorrecto sin error", que es el apartado D (anomalía). Como no había esperas, `t8 bloqueos` no iba a enseñar nada, así que fui directo al código: `SELECT line, text FROM dba_source WHERE owner='U8' AND name='INGRESAR'`. Comprobé además el saldo de la 458 (1100).
+- **Causa raíz:** El procedimiento U8.INGRESAR lee el saldo sin bloquear la fila, espera 1 s (antifraude) y luego escribe `v_saldo + p_importe`. Los tres ingresos leyeron 1000 a la vez y los tres escribieron 1100, cada uno pisando al anterior. Es una actualización perdida (lost update), como en C04.
+- **Arreglo aplicado (órdenes exactas) y por qué ese:** Cambié el SELECT del procedimiento por `SELECT saldo INTO v_saldo FROM u8.cuenta WHERE id_cuenta = p_cuenta FOR UPDATE;` (script `scripts/lab8/inc-806-arreglo.sql`, ejecutado con `docker exec -i oralab-26ai sqlplus -s / as sysdba < scripts/lab8/inc-806-arreglo.sql`). Elegí FOR UPDATE y no `saldo = saldo + x` porque el procedimiento hace comprobaciones con el saldo leído, así que necesita que ese valor sea el bueno hasta que escriba. No toqué el aislamiento: con SERIALIZABLE la app tendría que reintentar cuando salta ORA-08177.
+- **Verificación (archivo de evidencia con todo OK):** `docs/bitacora/lab8/evidencia/incidentes/20261203T164633Z_INC-806_verificar.txt`: repite los tres ingresos a la vez y la cuenta 458 termina en 1300.
+- **Prevención (qué evitaría que se repita) y qué precio aceptas:** Revisar el código buscando el patrón "leo, calculo fuera y escribo un valor fijo", y que toda lectura que luego se va a usar para escribir lleve FOR UPDATE (o que se sume directamente en el UPDATE). El precio es que los ingresos a la misma cuenta van en fila: los tres tardan unos 3 s en vez de 1. Lo acepto porque es mejor tardar un poco que perder dinero.
 
-## Parte D · Incidente 2 · INC-8NN
-- **Síntoma (con números):**
-- **Pasos del PB-8 seguidos (herramientas y vistas):**
-- **Causa raíz:**
-- **Arreglo aplicado (órdenes exactas) y por qué ese:**
-- **Verificación (archivo de evidencia con todo OK):**
-- **Prevención (qué evitaría que se repita) y qué precio aceptas:**
+## Parte D · Incidente 2 · INC-808
+- **Síntoma (con números):** `SELECT COUNT(*) FROM u8.v_campana` devolvía 0 clientes, sin ningún error, desde que alguien metió una fila en U8.SEGMENTO_VETADO. Tenían que salir 1200 (los ESTANDAR, porque el vetado es PREMIUM). Evidencia: `docs/bitacora/lab8/evidencia/incidentes/20261203T164639Z_INC-808_romper.txt` y el verificar en FALLO, `docs/bitacora/lab8/evidencia/incidentes/20261203T164641Z_INC-808_verificar.txt`.
+- **Pasos del PB-8 seguidos (herramientas y vistas):** En el paso 0 era "resultado incorrecto sin error", apartado D (anomalía o NULL). Miré los datos con `SELECT segmento, COUNT(*) FROM u8.segmento_vetado GROUP BY segmento;` y había PREMIUM y también una fila con NULL. Luego leí la vista en `user_views`/`dba_views`, que usaba `segmento NOT IN (SELECT segmento FROM u8.segmento_vetado)`. También conté los clientes por segmento: ESTANDAR 1200, PREMIUM 600 y sin segmento 200.
+- **Causa raíz:** NOT IN con un NULL en la lista. Para cada cliente Oracle pregunta "¿segmento <> PREMIUM y segmento <> NULL?". Comparar con NULL nunca da verdadero (da "no se sabe"), así que ninguna fila pasa el filtro y la vista sale vacía.
+- **Arreglo aplicado (órdenes exactas) y por qué ese:** Rehíce la vista con NOT EXISTS y dejé fuera a los clientes sin segmento: `CREATE OR REPLACE VIEW u8.v_campana AS SELECT c.id_cliente, c.nombre FROM u8.cliente c WHERE c.segmento IS NOT NULL AND NOT EXISTS (SELECT 1 FROM u8.segmento_vetado v WHERE v.segmento = c.segmento);` (script `scripts/lab8/inc-808-arreglo.sql`). No borré el NULL porque es un dato de Marketing y lo usan para otra cosa. NOT EXISTS no tiene el problema porque solo busca si existe una fila que coincida: la fila del NULL nunca coincide con nada, así que simplemente no cuenta, en vez de estropear toda la comparación.
+- **Verificación (archivo de evidencia con todo OK):** `docs/bitacora/lab8/evidencia/incidentes/20261203T164650Z_INC-808_verificar.txt`: la campaña tiene 1200 clientes y la tabla de vetados sigue teniendo su NULL (1).
+- **Prevención (qué evitaría que se repita) y qué precio aceptas:** Usar NOT EXISTS en vez de NOT IN cuando la subconsulta pueda traer NULL, o poner `NOT NULL` en la columna SEGMENTO_VETADO.SEGMENTO si Marketing deja de necesitar ese NULL. El precio es casi nada: la consulta es un poco más larga de escribir, y si pusiera la restricción NOT NULL habría que hablarlo antes con Marketing.
 
 ## Parte E · Reflexión
 1. De los once casos ★, ¿cuál se parece más a algo que hayas visto en una aplicación real o en tus prácticas? ¿Qué harías distinto ahora?
