@@ -180,4 +180,11 @@ Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164329Z_C15_diagnosticar
 
 ## Parte E · Reflexión
 1. De los once casos ★, ¿cuál se parece más a algo que hayas visto en una aplicación real o en tus prácticas? ¿Qué harías distinto ahora?
+
+El que más me suena es C04, el de la actualización perdida, que además me tocó otra vez en el INC-806. En prácticas de otras asignaturas he hecho cosas del estilo "leo el stock, resto en el código y guardo el número", y nunca pensé qué pasa si dos personas lo hacen a la vez, porque probando yo solo siempre funcionaba. Lo que más me sorprendió es que no da ningún error: simplemente el número sale mal. Ahora, cuando tenga que leer un valor para luego cambiarlo, usaría `UPDATE ... SET x = x + 1` directamente o un `SELECT ... FOR UPDATE`, y probaría con varias sesiones a la vez y no solo con una.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163211Z_C04_entender.txt` y `docs/bitacora/lab8/evidencia/incidentes/20261203T164633Z_INC-806_verificar.txt`
+
 2. Un caso sin ★ (C07, C08, C10 o C11) que hayas hecho y qué aprendiste de él (opcional, cuenta para la certificación).
+
+No hice los casos sin ★ como tales, pero el INC-808 es el mismo problema que C07 (NOT IN con un NULL), así que lo trabajé por ahí. Aprendí que con un solo NULL en la lista, NOT IN devuelve 0 filas y no avisa de nada, porque comparar con NULL no da ni verdadero ni falso. Desde ahora usaré NOT EXISTS cuando la subconsulta pueda traer NULL.
+Evidencia: `docs/bitacora/lab8/evidencia/incidentes/20261203T164650Z_INC-808_verificar.txt`
