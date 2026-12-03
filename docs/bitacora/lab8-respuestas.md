@@ -109,19 +109,58 @@ Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T163257Z_C14_diagnosticar
 
 ## Parte C · C05 · ORA-01555
 1. Tamaño del undo, AUTOEXTENSIBLE, UNDO_RETENTION y a qué segundo falló el informe. ¿Qué dicen MAXQUERYLEN y SSOLDERRCNT de V$UNDOSTAT?
+
+El undo era UNDO_L8, de 10 MB y sin poder crecer (AUTOEXTENSIBLE = NO). UNDO_RETENTION estaba en 900 s. El informe falló a los 20,39 s con ORA-01555 en el segmento _SYSSMU14. Los lotes terminaron bien en 1,97 s. En V$UNDOSTAT, la franja de las 16:32 tiene SSOLDERRCNT = 1, que es justo el ORA-01555 del informe. MAXQUERYLEN salió 0 porque la franja todavía no se había cerrado cuando la miré, y la retención ajustada había bajado a 638 s, menos de los 900 que pedía. Casi todo el undo (9 MB) estaba UNEXPIRED.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164200Z_C05_entender.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164202Z_C05_diagnosticar.txt`
+
 2. ¿Quién sufre el error y quién lo provoca? ¿Por qué RETENTION GUARANTEE no es gratis?
+
+Lo sufre el que lee, el informe, que necesita el undo viejo para ver los datos como estaban al empezar. Lo provocan los que escriben, los lotes, que al confirmar cada 1000 filas dejan su undo libre para reutilizar y lo pisan. RETENTION GUARANTEE obliga a Oracle a no tocar el undo que está dentro de la retención. Eso protege al informe, pero si el undo se llena los que escriben ya no tienen sitio y fallan con ORA-30036. Lo arreglé dando espacio: 200 MB autoextensible y retención de 1800 s.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164205Z_C05_solucionar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164229Z_C05_validar.txt`
+
 
 ## Parte C · C06 · ORA-30036
 1. Bloques y MB de undo que necesitaba la carga (USED_UBLK) y tamaño del undo cuando falló.
+
+La carga de 200000 filas necesitó 5651 bloques de undo (USED_UBLK), que son 44,1 MB. Cuando falló, el undo era UNDO_L8 de solo 10 MB, sin autoextensión y con 8,4 MB UNEXPIRED. Por eso dio ORA-30036 a los 0,86 s. Necesitaba más de 4 veces lo que había. En V$UNDOSTAT se ve SIN_ESPACIO (NOSPACEERRCNT) = 1.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164236Z_C06_entender.txt`, `docs/bitacora/lab8/evidencia/casos/20261203T164238Z_C06_diagnosticar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164246Z_C06_validar.txt`
+
 2. ¿Qué pasaría con la atomicidad si partieras la carga en lotes con COMMIT? ¿Cuándo lo aceptarías?
+
+Si la parto en trozos con COMMIT, la carga deja de ser "todo o nada". Si falla a la mitad, se queda la mitad hecha y la otra mitad no, y hay que saber por dónde iba para seguir. Además, confirmar a menudo libera undo y eso puede hacer que un informe que esté leyendo la tabla falle con ORA-01555. Lo aceptaría si la carga se puede repetir sin problema (por ejemplo, marcando qué filas ya se hicieron) y no hay nadie leyendo esa tabla a la vez. Si no, prefiero darle espacio al undo.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164241Z_C06_solucionar.txt`
+
 
 ## Parte C · C12 · Recuperación de la instancia
 1. ¿Qué valores tenían las cuentas 1 y 2 tras la caída y por qué una sobrevive y la otra no? Copia las líneas del alert log que lo prueban.
+
+La cuenta 1 quedó en 1111 y la cuenta 2 en 1000. La 1 sobrevive porque se hizo COMMIT antes de la caída, y al confirmar su redo ya estaba escrito en disco. La 2 (2222) no se había confirmado, así que al arrancar se deshizo y volvió a 1000. Líneas del alert log:
+```
+Shutting down Oracle instance (abort) (OS id: 5578).
+Instance terminated by USER, PID = 5578
+16:43:08 Started redo application at
+16:43:09 Completed redo application of 54.11MB
+16:43:09 Completed crash recovery at
+```
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164305Z_C12_diagnosticar.txt`, `docs/bitacora/lab8/evidencia/casos/20261203T164315Z_C12_solucionar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164318Z_C12_validar.txt`
+
 2. ¿Qué parte hace el roll forward (redo) y qué parte el rollback (undo)? ¿Por qué no hubo que restaurar nada?
+
+El roll forward vuelve a aplicar todo lo que hay en el redo (54,11 MB en mi caso), lo confirmado y lo no confirmado, para dejar los ficheros como estaban justo al caer. Luego se abre la base, y el rollback usa el undo para quitar lo que no se confirmó, como el 2222 de la cuenta 2. No hubo que restaurar nada porque los ficheros estaban bien: solo se cayó la instancia (la memoria y los procesos), no se perdió ningún disco. Con un STARTUP fue suficiente y Oracle lo hizo solo.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164315Z_C12_solucionar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164319Z_C12_observar.txt`
+
 
 ## Parte C · C15 · Flashback, undo temporal y cambio de undo
 1. SCN anotado, filas de la cuenta 77 antes del borrado, después y recuperadas con AS OF SCN. ¿Hasta cuándo habrías podido recuperarlas?
+
+El SCN anotado fue 8599105. Antes del borrado la cuenta 77 tenía 20 movimientos, después 0, y con `AS OF SCN 8599105` volví a ver las 20 y las recuperé con un INSERT ... SELECT (20 rows created). Se podían recuperar mientras el undo de ese DELETE siguiera ahí, más o menos los 900 s de UNDO_RETENTION, que son unos 15 minutos. No está garantizado: si hiciera falta espacio, Oracle podría reutilizarlo antes y daría ORA-01555.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164323Z_C15_provocar.txt`, `docs/bitacora/lab8/evidencia/casos/20261203T164325Z_C15_entender.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164330Z_C15_solucionar.txt`
+
 2. Redo generado por la carga en la tabla temporal con TEMP_UNDO_ENABLED = FALSE y = TRUE. Al cambiar UNDO_TABLESPACE, ¿qué estado tenían los segmentos del undo antiguo y del nuevo?
+
+Con TEMP_UNDO_ENABLED = FALSE, meter 20000 filas en la tabla temporal generó 124776 bytes de redo. Con TRUE solo 280 bytes, porque el undo se va al tablespace temporal y no genera redo. Al cambiar UNDO_TABLESPACE a UNDO_L8B, los segmentos de UNDOTBS1 quedaron OFFLINE (10) y los de UNDO_L8B ONLINE (10). Solo puede haber un undo activo a la vez. Luego lo volví a dejar en UNDOTBS1 y borré UNDO_L8B.
+Evidencia: `docs/bitacora/lab8/evidencia/casos/20261203T164329Z_C15_diagnosticar.txt` y `docs/bitacora/lab8/evidencia/casos/20261203T164333Z_C15_validar.txt`
+
 
 ## Parte D · Incidente 1 · INC-8NN
 - **Síntoma (con números):**
